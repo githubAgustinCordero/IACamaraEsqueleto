@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Human Pose Estimation with PoseNet</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin: 20px;
+    }
+    #container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #canvas {
+      border: 1px solid #ccc;
+      width: 640px;
+      height: 480px;
+    }
+    #controls {
+      margin: 10px;
+    }
+    #output {
+      margin-top: 10px;
+      font-size: 16px;
+    }
+    select, input, button {
+      margin: 5px;
+      padding: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <h1>Human Pose Estimation with PoseNet</h1>
+    <div id="controls">
+      <input type="file" id="imageInput" accept="image/*">
+      <button id="startWebcam">Start Webcam</button>
+      <button id="stopWebcam" disabled>Stop Webcam</button>
+      <label>
+        Confidence Threshold:
+        <input type="range" id="confidence" min="0" max="1" step="0.05" value="0.2">
+        <span id="confidenceValue">0.2</span>
+      </label>
+      <label>Video Source:
+        <select id="videoSource">
+          <option value="">Select a video source</option>
+        </select>
+      </label>
+    </div>
+    <video id="video" autoplay playsinline style="display: none;"></video>
+    <img id="image" style="display: none;">
+    <canvas id="canvas" width="640" height="480"></canvas>
+    <div id="output">Loading model...</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/posenet@2.2.2/dist/posenet.min.js"></script>
+  <script>
+    const video = document.getElementById('video');
+    const image = document.getElementById('image');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const imageInput = document.getElementById('imageInput');
+    const startWebcamButton = document.getElementById('startWebcam');
+    const stopWebcamButton = document.getElementById('stopWebcam');
+    const confidenceInput = document.getElementById('confidence');
+    const confidenceValue = document.getElementById('confidenceValue');
+    const videoSourceSelect = document.getElementById('videoSource');
+    const output = document.getElementById('output');
+
+    let net;
+    let stream = null;
+    let animationFrameId;
+    let currentInput = null;
+
+    // Load PoseNet model
+    async function loadModel() {
+      output.textContent = 'Loading PoseNet model...';
+      try {
+        net = await posenet.load({
+          architecture: 'MobileNetV1',
+          outputStride: 16,
+          inputResolution: { width: 640, height: 480 },
+          multiplier: 0.75
+        });
+        output.textContent = 'Model loaded. Ready for pose estimation.';
+      } catch (err) {
+        output.textContent = 'Error loading model: ' + err.message;
+        console.error('Model loading error:', err);
+      }
+    }
+
+    // Populate video source dropdown
+    async function populateVideoSources() {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoDevices = devices.filter(device => device.kind === 'videoinput');
+        videoSourceSelect.innerHTML = '<option value="">Select a video source</option>';
+        videoDevices.forEach(device => {
+          const option = document.createElement('option');
+          option.value = device.deviceId;
+          option.text = device.label || `Camera ${videoSourceSelect.options.length + 1}`;
+          videoSourceSelect.appendChild(option);
+        });
+      } catch (err) {
+        output.textContent = 'Error fetching video devices: ' + err.message;
+        console.error('Device enumeration error:', err);
+      }
+    }
+
+    // Draw keypoints and skeleton
+function drawPose(pose) {
+  if (!currentInput) return;
+
+  let inputWidth, inputHeight;
+
+  if (currentInput === video && video.videoWidth && video.videoHeight) {
+    inputWidth = video.videoWidth;
+    inputHeight = video.videoHeight;
+    canvas.width = inputWidth;
+    canvas.height = inputHeight;
+    ctx.drawImage(video, 0, 0, inputWidth, inputHeight);
+  } else if (currentInput === image && image.width && image.height) {
+    inputWidth = image.width;
+    inputHeight = image.height;
+    canvas.width = inputWidth;
+    canvas.height = inputHeight;
+    ctx.drawImage(image, 0, 0, inputWidth, inputHeight);
+  } else {
+    return;
+  }
+
+  if (pose && pose.keypoints) {
+    const minConfidence = parseFloat(confidenceInput.value) || 0.2;
+
+    pose.keypoints.forEach(keypoint => {
+      if (keypoint.score >= minConfidence) {
+        const x = keypoint.position.x;
+        const y = keypoint.position.y;
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, 2 * Math.PI);
+        ctx.fillStyle = 'red';
+        ctx.fill();
+      }
+    });
+
+    const adjacentKeyPoints = posenet.getAdjacentKeyPoints(pose.keypoints, minConfidence);
+    adjacentKeyPoints.forEach(([start, end]) => {
+      ctx.beginPath();
+      ctx.moveTo(start.position.x, start.position.y);
+      ctx.lineTo(end.position.x, end.position.y);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'green';
+      ctx.stroke();
+    });
+  }
+}
+    // Process input (video or image)
+    async function detectPose(input) {
+      if (!net) {
+        console.error('PoseNet model not loaded');
+        return;
+      }
+      try {
+        const pose = await net.estimateSinglePose(input, {
+          flipHorizontal: false
+        });
+        drawPose(pose);
+      } catch (err) {
+        output.textContent = 'Error detecting pose: ' + err.message;
+        console.error('Pose detection error:', err);
+      }
+    }
+
+    // Webcam handling
+    async function startWebcam(deviceId = null) {
+      try {
+        if (stream) {
+          stream.getTracks().forEach(track => track.stop());
+        }
+        const constraints = {
+          video: deviceId ? { deviceId: { exact: deviceId } } : true
+        };
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        currentInput = video;
+        startWebcamButton.disabled = true;
+        stopWebcamButton.disabled = false;
+
+        video.onloadedmetadata = () => {
+          video.play();
+          function processFrame() {
+            detectPose(video);
+            animationFrameId = requestAnimationFrame(processFrame);
+          }
+          processFrame();
+        };
+        await populateVideoSources();
+      } catch (err) {
+        output.textContent = 'Error accessing webcam: ' + err.message;
+        console.error('Webcam error:', err);
+      }
+    }
+
+    function stopWebcam() {
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      currentInput = null;
+      cancelAnimationFrame(animationFrameId);
+      startWebcamButton.disabled = false;
+      stopWebcamButton.disabled = true;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      output.textContent = 'Webcam stopped.';
+    }
+
+    // Image handling
+    imageInput.addEventListener('change', (event) => {
+      const file = event.target.files[0];
+      if (file) {
+        stopWebcam();
+        const url = URL.createObjectURL(file);
+        image.src = url;
+        currentInput = image;
+        image.onload = () => {
+          detectPose(image);
+          URL.revokeObjectURL(url);
+        };
+      }
+    });
+
+    // Button event listeners
+    startWebcamButton.addEventListener('click', () => startWebcam());
+    stopWebcamButton.addEventListener('click', stopWebcam);
+
+    // Video source change
+    videoSourceSelect.addEventListener('change', (event) => {
+      const deviceId = event.target.value;
+      if (deviceId && stream) {
+        stopWebcam();
+        startWebcam(deviceId);
+      }
+    });
+
+    // Confidence threshold slider
+    confidenceInput.addEventListener('input', () => {
+      confidenceValue.textContent = confidenceInput.value;
+    });
+
+    // Initialize
+    loadModel();
+    populateVideoSources();
+  </script>
+</body>
+</html>
